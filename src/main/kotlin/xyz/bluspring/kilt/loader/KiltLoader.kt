@@ -200,6 +200,12 @@ class KiltLoader : KnitModLoader<ForgeMod>(Kilt.MOD_ID, "Forge") {
             return emptyList()
         }
 
+        // 【新增】优先检测 fabric.mod.json：如果顶层 JAR 包含它，直接跳过 Forge 加载
+        if (parents == null && jarFile.getEntry("fabric.mod.json") != null) {
+            Kilt.logger.debug("Kilt: Skipping Forge loading for Fabric mod: ${path.fileName}")
+            return emptyList()
+        }
+
         // Try to load manifest from JAR file, because it's required for some stuff in Forge mods.
         val manifest = try {
             jarFile.getInputStream(jarFile.getEntry("META-INF/MANIFEST.MF")).use { Manifest(it) }
@@ -214,7 +220,7 @@ class KiltLoader : KnitModLoader<ForgeMod>(Kilt.MOD_ID, "Forge") {
         if (manifest != null && parents == null && manifest.mainAttributes.getValue("FMLModType") != null)
             definitions.add(createCustomMod(path, manifest))
         else if (modsTomlEntry == null && parents == null)
-            // If no mods.toml even exists, just skip it, unless it's JiJ'd.
+        // If no mods.toml even exists, just skip it, unless it's JiJ'd.
             return emptyList()
         else if (modsTomlEntry != null) {
             // Load all mod definitions from the TOML.
@@ -803,7 +809,7 @@ class KiltLoader : KnitModLoader<ForgeMod>(Kilt.MOD_ID, "Forge") {
 
                 try {
                     val modId = annotation.annotationData["modid"] as String?
-                        // Use the mod ID of the mod in the class instead
+                    // Use the mod ID of the mod in the class instead
                         ?: scanData.annotations.firstOrNull { a -> checkTypeOrParentsAreType(a.clazz, annotation.clazz) && a.annotationType == MOD_ANNOTATION }?.annotationData?.get("value") as? String?
                         ?: mod.modId
 
