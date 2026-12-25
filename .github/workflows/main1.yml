@@ -1,0 +1,39 @@
+name: Build Kilt
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "version/1.20.1" ]
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Build loader JAR
+        run: ./gradlew :loader:jar --no-daemon
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kilt-Loader-JAR
+          path: loader/build/libs/*.jar
+          retention-days: 7
