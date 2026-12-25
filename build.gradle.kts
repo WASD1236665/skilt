@@ -1,31 +1,23 @@
-import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 import me.modmuss50.mpp.ModPublishExtension
 import me.modmuss50.mpp.ReleaseType
 import net.fabricmc.loom.task.RemapJarTask
-import net.fabricmc.loom.task.prod.ClientProductionRunTask
 import org.ajoberstar.grgit.Grgit
+import org.gradle.api.plugins.JavaPluginExtension
 import org.jetbrains.kotlin.daemon.common.toHexString
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-import xyz.bluspring.kilt.gradle.ClassTweakerUpdater
-import xyz.bluspring.kilt.gradle.LocalVarMappingBuilder
-import xyz.bluspring.kilt.gradle.loom.KiltLoomPlugin
-import xyz.bluspring.kilt.gradle.strictMaven
-import java.net.HttpURLConnection
-import java.net.URI
+import org.jetbrains.kotlin.gradle.dsl.KotlinProjectExtension
+import xyz.bluspring.kilt.gradle.AccessTransformerRemapper
 import java.security.MessageDigest
+import kotlin.io.path.name
+import kotlin.io.path.relativeTo
 
 plugins {
     kotlin("jvm")
-    alias(libs.plugins.fabric.loom)
+    id("fabric-loom") version "1.14-SNAPSHOT"
     id("maven-publish")
     id("org.ajoberstar.grgit") version "5.0.0" apply false
     id("me.modmuss50.mod-publish-plugin") version "2.1.1"
-    id("com.gradleup.shadow") version "9.4.2"
-    alias(libs.plugins.minivan)
-    id("xyz.bluspring.kilt.gradle.kilt-plugin")
 }
-
-apply<KiltLoomPlugin>()
 
 version = "${createVersion()}${getVersionMetadata()}"
 group = property("maven_group")!!
@@ -44,18 +36,26 @@ fabricApi {
 
 sourceSets {
     getByName("main") {
-        java.srcDir("src/main/java")
-        java.srcDir("src/main/kotlin")
-        java.srcDir("forge/src/main/java")
-        java.srcDir("forge/coremods/src/main/java")
-        java.srcDir("fml/loader/src/main/java")
+        java {
+            srcDir("src/main/java")
+            srcDir("src/main/kotlin")
+            srcDir("forge/src/main/java")
+            srcDir("forge/fmlcore/src/main/java")
+
+            exclude {
+                val relativePath = it.file.toPath().relativeTo(project.rootDir.toPath())
+
+                // Hilarious trickery to force Gradle to only import the config package
+                if (relativePath.getName(0).name == "forge" && relativePath.getName(1).name == "fmlcore" && it.file.isFile) {
+                    return@exclude !it.relativePath.startsWith("net/minecraftforge/fml/config")
+                }
+
+                false
+            }
+        }
 
         resources.srcDir("forge/src/generated/resources")
         resources.srcDir("forge/src/main/resources")
-        resources.srcDir("forge/coremods/src/main/resources")
-        resources.srcDir("fml/loader/src/main/resources")
-
-        resources.exclude("META-INF/MANIFEST.MF") // god dammit neo
     }
 
     getByName("gametest") {
@@ -66,9 +66,8 @@ sourceSets {
 }
 
 loom {
-    accessWidenerPath.set(file("src/main/resources/kilt.classtweaker"))
+    accessWidenerPath.set(file("src/main/resources/kilt.accesswidener"))
     mixin {
-//        useLegacyMixinAp = false
         showMessageTypes.set(true)
 
         messages.set(mutableMapOf(
@@ -87,10 +86,8 @@ allprojects {
     apply(plugin = "java")
     apply(plugin = "org.jetbrains.kotlin.jvm")
 
-    val prodRuntimeDep by configurations.creating
-
     tasks {
-        create("printConfigurations") {
+        register("printConfigurations") {
             doLast {
                 println("Project Name: ${project.name} configurations:")
                 configurations.forEach { config ->
@@ -104,15 +101,13 @@ allprojects {
         mavenCentral()
         mavenLocal()
 
-        maven("https://maven.fabricmc.net") {
-            name = "FabricMC"
-        }
-
         maven("https://mvn.devos.one/releases/") {
             name = "devOS Maven"
         }
 
-        strictMaven("https://maven.florianreuth.de/snapshots", "FlorianReuth", "de.florianreuth")
+        maven("https://maven.florianreuth.de/snapshots") {
+            name = "AsmFabricLoader"
+        }
 
         maven("https://mvn.devos.one/snapshots/") {
             name = "devOS Maven (Snapshots)"
@@ -126,33 +121,97 @@ allprojects {
             name = "Cafeteria Dev"
         }
 
-        strictMaven("https://maven.jamieswhiteshirt.com/libs-release", "JamiesWhiteShirt Dev", "com.jamieswhiteshirt")
-        strictMaven("https://raw.githubusercontent.com/Fuzss/modresources/main/maven/", "Fuzs Mod Resources", "fuzs")
-
-        maven("https://maven.neoforged.net/releases") {
-            name = "NeoForged Maven"
+        maven("https://maven.jamieswhiteshirt.com/libs-release") {
+            name = "JamiesWhiteShirt Dev"
+            content {
+                includeGroup("com.jamieswhiteshirt")
+            }
         }
 
-        strictMaven("https://maven.architectury.dev", "Architectury", "dev.architectury", "me.shedaniel")
-        strictMaven("https://maven.parchmentmc.org", "ParchmentMC", "org.parchmentmc")
+        maven("https://raw.githubusercontent.com/Fuzss/modresources/main/maven/") {
+            name = "Fuzs Mod Resources"
+        }
+
+        maven("https://maven.minecraftforge.net/") {
+            name = "MinecraftForge Maven"
+        }
+
+        maven("https://maven.architectury.dev") {
+            name = "Architectury"
+        }
+
+        maven("https://maven.parchmentmc.org") {
+            name = "ParchmentMC"
+        }
 
         flatDir {
             dir("libs")
         }
 
         // Testing mod sources
-        strictMaven("https://api.modrinth.com/maven", "Modrinth", "maven.modrinth")
-        strictMaven("https://cursemaven.com", "CurseMaven", "curse.maven")
+        maven("https://api.modrinth.com/maven") {
+            name = "Modrinth"
+            content {
+                includeGroup("maven.modrinth")
+            }
+        }
 
-        maven("https://maven.terraformersmc.com/releases") {
+        maven("https://cursemaven.com") {
+            name = "CurseMaven"
+            content {
+                includeGroup("curse.maven")
+            }
+        }
+
+        maven("https://maven.terraformersmc.com/") {
             name = "TerraformersMC"
         }
 
-        strictMaven("https://dl.cloudsmith.io/public/geckolib3/geckolib/maven/", "GeckoLib", "software.bernie")
-        strictMaven("https://thedarkcolour.github.io/KotlinForForge/", "Kotlin for Forge", "thedarkcolour")
+        maven("https://maven.su5ed.dev/releases") {
+            name = "Su5ed"
+        }
+
+        maven("https://dl.cloudsmith.io/public/geckolib3/geckolib/maven/") {
+            name = "GeckoLib"
+        }
+
+        maven("https://thedarkcolour.github.io/KotlinForForge/") {
+            name = "Kotlin for Forge"
+        }
 
         maven("https://maven.blamejared.com") {
             name = "BlameJared"
+        }
+    }
+
+    val targetJavaVersion = 17
+
+    project.extensions.configure<KotlinProjectExtension>("kotlin") {
+        jvmToolchain(targetJavaVersion)
+    }
+
+    project.extensions.configure<JavaPluginExtension>("java") {
+        val javaVersion = JavaVersion.toVersion(targetJavaVersion)
+        if (JavaVersion.current() < javaVersion) {
+            toolchain.languageVersion.set(JavaLanguageVersion.of(targetJavaVersion))
+        }
+
+        sourceCompatibility = javaVersion
+        targetCompatibility = javaVersion
+
+        // Loom will automatically attach sourcesJar to a RemapSourcesJar task and to the "build" task
+        // if it is present.
+        // If you remove this line, sources will not be generated.
+        withSourcesJar()
+    }
+
+    tasks {
+        compileKotlin {
+            compilerOptions.jvmTarget.set(JvmTarget.fromTarget(targetJavaVersion.toString()))
+        }
+
+        compileTestKotlin {
+            compilerOptions.jvmTarget.set(JvmTarget.fromTarget(targetJavaVersion.toString()))
         }
     }
 
@@ -164,11 +223,11 @@ allprojects {
     if (project.name == "loader" || (project.parent?.name == "loader"))
         return@allprojects
 
-    // Prevent the annotation processor from going through it too.
-    if (project.name == "ap")
-        return@allprojects
-
     apply(plugin = "fabric-loom")
+
+    tasks.jar {
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    }
 
     dependencies {
         // To change the versions see the gradle.properties file
@@ -181,89 +240,66 @@ allprojects {
         modImplementation ("net.fabricmc:fabric-loader:${rootProject.property("loader_version")}")
 
         // Just because I like Kotlin more than Java
-        modImplementation ("prodRuntimeDep"("net.fabricmc:fabric-language-kotlin:${rootProject.property("fabric_kotlin_version")}")!!)
+        modImplementation ("net.fabricmc:fabric-language-kotlin:${rootProject.property("fabric_kotlin_version")}")
+
+        // TODO: remove this when 0.5 is mainlined into Fabric
+        implementation(annotationProcessor("io.github.llamalad7:mixinextras-fabric:${rootProject.property("mixinextras_version")}")!!)
 
         implementation("com.moulberry:mixinconstraints:${rootProject.property("mixinconstraints_version")}") {
             exclude("org.spongepowered", "mixin")
-            exclude("org.ow2.asm")
         }
 
         if (project.parent?.name != "loader") {
             // Fabric API. This is technically optional, but you probably want it anyway.
-            modImplementation ("prodRuntimeDep"("net.fabricmc.fabric-api:fabric-api:${rootProject.property("fabric_version")}")!!)
+            modImplementation ("net.fabricmc.fabric-api:fabric-api:${rootProject.property("fabric_version")}")
 
             // Cursed Fabric/Mixin stuff
-            implementation("com.github.FabricCompatibilityLayers.CursedMixinExtensions:CursedMixinExtensions:${rootProject.property("cursedmixinextensions_version")}") {
-                exclude("org.ow2.asm")
-            }
+            implementation("com.github.FabricCompatibilityLayers.CursedMixinExtensions:CursedMixinExtensions:${rootProject.property("cursedmixinextensions_version")}")
             modImplementation("xyz.bluspring.fork:Fabric-ASM:${rootProject.property("fabric_asm_version")}")
-            implementation(annotationProcessor("com.github.bawnorton.mixinsquared:mixinsquared-fabric:${rootProject.property("mixin_squared_version")}") {
-                exclude("org.ow2.asm")
-            })
-            modApi("de.florianreuth:asmfabricloader:${property("asmfabricloader_version")}") {
-                exclude("org.ow2.asm")
-            }
+            implementation(annotationProcessor("com.github.bawnorton.mixinsquared:mixinsquared-fabric:${rootProject.property("mixin_squared_version")}")!!)
+            modApi("de.florianreuth:asmfabricloader:${property("asmfabricloader_version")}")
         }
     }
 }
 
-val cichlidDep by configurations.creating
-
-val relocateCichlid = tasks.register<ShadowJar>("relocateCichlid") {
-    description = "Relocates the shaded CichlidMC dependencies so we don't conflict with anyone."
-
-    configurations = listOf(cichlidDep)
-    archiveClassifier.set("cichlid-libs")
-
-    relocate("fish.cichlidmc", "xyz.bluspring.kilt.shaded.cichlidmc")
-}
-
 dependencies {
     // Forge Reimplementations
-    val portingLibs = listOf("attributes", "base", "blocks", "brewing", "chunk_loading", "client_events", "client_extensions", "common", "config", "core", "data", "entity", "entity_data_serializers", "fluids", "gametest", "gui_utils", "item_abilities", "items", "level_events", "loot", "milk", "mixin_extensions", "model_data", "model_loader", "models", "obj_loader", "recipe_book_categories", "registry", "render_types", "resources", "tags", "transfer")
+    val portingLibs = listOf("accessors", "asm", "attributes", "base", "blocks", "brewing", "chunk_loading", "client_events", "common", "core", "data", "entity", "extensions", "fluids", "gametest", "gui_utils", "items", "lazy_registration", "level_events", "loot", "mixin_extensions", "model_builders", "model_generators", "model_loader", "model_materials", "models", "networking", "obj_loader", "recipe_book_categories", "registries", "tags", "tool_actions", "transfer", "utility")
     portingLibs.forEach { lib ->
         modApi(include("io.github.fabricators_of_create.Porting-Lib:$lib:${property("porting_lib_version")}")!!)
     }
 
     // JiJ'd into main JAR alone
-    include("com.github.FabricCompatibilityLayers.CursedMixinExtensions:CursedMixinExtensions:${property("cursedmixinextensions_version")}")
+    include("io.github.llamalad7:mixinextras-fabric:${property("mixinextras_version")}")
+    include("com.github.FabricCompatibilityLayers:CursedMixinExtensions:${property("cursedmixinextensions_version")}")
     include("xyz.bluspring.fork:Fabric-ASM:${property("fabric_asm_version")}")
     include("com.github.bawnorton.mixinsquared:mixinsquared-fabric:${rootProject.property("mixin_squared_version")}")
     include("de.florianreuth:asmfabricloader:${property("asmfabricloader_version")}")
     include("com.moulberry:mixinconstraints:${rootProject.property("mixinconstraints_version")}") {
         exclude("org.spongepowered", "mixin")
     }
-    include(modApi("maven.modrinth:modmenu-badges-lib:${rootProject.property("modmenu_badges_version")}")!!)
 
-    include(libs.seam)
-    api(libs.seam)
-
-    // Extra libraries that should be shaded
-    cichlidDep("xyz.bluspring.fork:fishflakes:${property("fishflakes_version")}")
-    cichlidDep("xyz.bluspring.fork:tiny-json:${property("tinyjson_version")}")
-    cichlidDep("xyz.bluspring.fork:tiny-codecs:${property("tinycodecs_version")}")
-
-    api(relocateCichlid.get().outputs.files)
+    //modImplementation(include("io.github.tropheusj:serialization-hooks:${property("serialization_hooks_version")}")!!)
 
     // Forge stuff
-    api(include("net.neoforged:bus:${property("eventbus_version")}") {
-        exclude("org.ow2.asm")
+    api(include("xyz.bluspring:eventbus:${property("eventbus_version")}") {
+        exclude("cpw.mods", "modlauncher")
+        exclude("net.minecraftforge", "modlauncher")
+        exclude("net.minecraftforge", "securemodules")
+    })
+    implementation(include("net.minecraftforge:forgespi:${property("forgespi_version")}") {
+        exclude("cpw.mods", "modlauncher")
+        exclude("net.minecraftforge", "modlauncher")
+        exclude("net.minecraftforge", "securemodules")
     })
     implementation(include("org.apache.maven:maven-artifact:3.8.5")!!)
-    api(include("cpw.mods:securejarhandler:${property("securejarhandler_version")}") {
-        exclude("org.ow2.asm")
-    })
-    implementation(include("net.jodah:typetools:0.6.3")!!)
-    implementation(include("net.neoforged:mergetool:2.0.0") {
-        exclude("org.ow2.asm")
-    })
+    api(include("cpw.mods:securejarhandler:${property("securejarhandler_version")}")!!)
+    implementation(include("net.jodah:typetools:0.8.3")!!)
+    api(include("net.minecraftforge:unsafe:0.2.+")!!)
+    implementation(include("net.minecraftforge:mergetool-api:1.0")!!)
     implementation(include("org.jline:jline-reader:3.12.+")!!)
     implementation(include("net.minecrell:terminalconsoleappender:1.3.0")!!)
     implementation(include("org.openjdk.nashorn:nashorn-core:${property("nashorn_version")}")!!) // for CoreMods
-
-    // I don't know where the fuck these libraries come from, but some NeoForge mods depend on them annoyingly, but I can't
-    // find them in any of Neo's buildscripts at all.
-    implementation(include("com.machinezoo.noexception:noexception:1.7.1")!!)
 
     // Remapping SRG to Intermediary
     implementation(include("xyz.bluspring:srgutils:${property("srgutils_version")}")!!)
@@ -273,9 +309,9 @@ dependencies {
 
     // Use Kilt's fork of Sinytra Connector's fork of ForgeAutoRenamingTool
     implementation(include("xyz.bluspring:AutoRenamingTool:${property("forgerenamer_version")}") {
-        exclude("org.ow2.asm")
-        exclude("net.sf.jopt-simple") // otherwise prod crashes
+        exclude("net.sf.jopt-simple") // Avoid crash
     })
+    implementation(include("net.fabricmc:tiny-remapper:${property("tiny_remapper_version")}")!!)
 
     fun modOptional(dependencyNotation: String, shouldRunInRuntime: Boolean, configuration: Action<ExternalModuleDependency> = Action {}) {
         if (shouldRunInRuntime) {
@@ -288,18 +324,18 @@ dependencies {
     val runSodium = true
 
     // Runtime mods for testing
-    modImplementation ("com.terraformersmc:modmenu:11.0.3") {
+    modImplementation ("com.terraformersmc:modmenu:7.1.0") {
         exclude("net.fabricmc", "fabric-loader")
     }
-    modRuntimeOnly ("maven.modrinth:ferrite-core:7.0.2-hotfix-fabric") {
+    modRuntimeOnly ("maven.modrinth:ferrite-core:6.0.1-fabric") {
         exclude("net.fabricmc", "fabric-loader")
     }
-    "prodRuntimeDep"("maven.modrinth:sodium:${property("sodium_version")}")
     modOptional ("maven.modrinth:sodium:${property("sodium_version")}", runSodium)
-    modRuntimeOnly ("maven.modrinth:lithium:mc1.21.1-0.15.2-fabric") {
+    modRuntimeOnly ("maven.modrinth:lithium:mc1.20.1-0.11.2") {
         exclude("net.fabricmc", "fabric-loader")
     }
-    modOptional("maven.modrinth:iris:${property("iris_version")}", runSodium && false) // can't test Iris in dev atm
+    modOptional ("maven.modrinth:indium:${property("indium_version")}", runSodium)
+    modOptional("maven.modrinth:iris:${property("iris_version")}", runSodium)
 
     // Need this for Iris
     modRuntimeOnly("io.github.douira:glsl-transformer:2.0.1")
@@ -314,7 +350,7 @@ dependencies {
     // Compatibility layers
     listOf(
         "transfer-api-compat", "forge-compats", "create-compat",
-        "fabric-compats", "forge-config-api"
+        /*"curios-trinkets-compat",*/ "fabric-compats", "forge-config-api"
     ).forEach { layer ->
         runtimeOnly(project(":compat:$layer", configuration = "namedElements"))
     }
@@ -325,9 +361,9 @@ dependencies {
     include(project(":loader:fabric")) {
         isTransitive = false
     }
-    /*include(project(":loader:quilt")) {
+    include(project(":loader:quilt")) {
         isTransitive = false
-    }*/
+    }
 
     // Test libraries
     testImplementation("net.fabricmc:fabric-loader-junit:${property("loader_version")}")
@@ -335,9 +371,6 @@ dependencies {
     testImplementation("org.junit.vintage:junit-vintage-engine:5.+")
     testImplementation("org.opentest4j:opentest4j:1.2.0") // needed for junit 5
     testImplementation("org.hamcrest:hamcrest-all:1.3") // needs advanced matching for list order
-
-    // TODO: this is ONLY FOR ME, DO NOT COMMIT THIS
-    modRuntimeOnly("maven.modrinth:farmers-delight-refabricated:1.21.1-3.3.6")
 }
 
 // yoinked - https://github.com/devOS-Sanity-Edition/Stew/blob/1.21.9/main/build.gradle.kts#L70C10-L80C6
@@ -358,32 +391,12 @@ dependencies {
 
 configurations.all {
     exclude("cpw.mods", "modlauncher")
+//    exclude("com.jamieswhiteshirt", "reach-entity-attributes")
 }
 
 // why isn't this default?
 sourceSets.getByName("gametest").compileClasspath += sourceSets.getByName("test").compileClasspath
 sourceSets.getByName("gametest").runtimeClasspath += sourceSets.getByName("test").runtimeClasspath
-
-val targetJavaVersion = 21
-
-kotlin {
-    jvmToolchain(targetJavaVersion)
-}
-
-java {
-    val javaVersion = JavaVersion.toVersion(targetJavaVersion)
-    if (JavaVersion.current() < javaVersion) {
-        toolchain.languageVersion.set(JavaLanguageVersion.of(targetJavaVersion))
-    }
-
-    sourceCompatibility = javaVersion
-    targetCompatibility = javaVersion
-
-    // Loom will automatically attach sourcesJar to a RemapSourcesJar task and to the "build" task
-    // if it is present.
-    // If you remove this line, sources will not be generated.
-    withSourcesJar()
-}
 
 tasks {
     test {
@@ -410,10 +423,10 @@ tasks {
                 return list
             }
 
-            val forgePatches = readDir(File("$projectDir/forge/patches"))
+            val forgePatches = readDir(File("$projectDir/forge/patches/minecraft"))
             val forgePatchCount = forgePatches.size
 
-            val kiltInjects = readDir(File("$projectDir/src/main/java/xyz/bluspring/kilt/injects"))
+            val kiltInjects = readDir(File("$projectDir/src/main/java/xyz/bluspring/kilt/forgeinjects"))
             val kiltInjectCount = kiltInjects.size
 
             forgePatches.filter {
@@ -440,7 +453,7 @@ tasks {
 
     register("tagPatches") {
         group = "kilt"
-        description = "Tags the Kilt Injects with their currently tracked patch hash to ensure they are all up to date."
+        description = "Tags the Kilt ForgeInjects with their currently tracked patch hash to ensure they are all up to date."
 
         doFirst {
             fun readDir(file: File) {
@@ -451,11 +464,11 @@ tasks {
                     if (it.isDirectory) {
                         readDir(it)
                     } else {
-                        val startDir = it.absolutePath.replace("\\", "/").replaceBefore("injects/", "").replace("injects/", "")
+                        val startDir = it.absolutePath.replace("\\", "/").replaceBefore("forgeinjects/", "").replace("forgeinjects/", "")
                         val patchDir = if (startDir.startsWith("blaze3d") || startDir.startsWith("math")) "com/mojang/${startDir.replace("Inject.java", ".java.patch")}"
                             else "net/minecraft/${startDir.replace("Inject.java", ".java.patch")}"
 
-                        val patchFile = File("$projectDir/forge/patches/$patchDir")
+                        val patchFile = File("$projectDir/forge/patches/minecraft/$patchDir")
                         if (!patchFile.exists()) {
                             println("!! WARNING !! Inject $startDir no longer has an associated patch file!")
                             return@forEach
@@ -480,7 +493,7 @@ tasks {
                 }
             }
 
-            readDir(File("$projectDir/src/main/java/xyz/bluspring/kilt/injects"))
+            readDir(File("$projectDir/src/main/java/xyz/bluspring/kilt/forgeinjects"))
         }
     }
 
@@ -517,38 +530,22 @@ tasks {
             }
         }
 
-        // Rename NeoForge's mods.toml, so launchers like Prism don't end up detecting it over Kilt.
-        filesMatching("META-INF/neoforge.mods.toml") {
-            this.name = "kilt_neoforge.mods.toml"
+        // Rename Forge's mods.toml, so launchers like Prism don't end up detecting it over Kilt.
+        filesMatching("META-INF/mods.toml") {
+            this.name = "forge.mods.toml"
         }
-
-        exclude("log4j2.xml")
     }
 
     processTestResources {
-        filesMatching("META-INF/neoforge.mods.toml") {
-            this.name = "kilt_neoforge.mods.toml"
+        filesMatching("META-INF/mods.toml") {
+            this.name = "forge.mods.toml"
         }
-    }
-
-    compileKotlin {
-        compilerOptions {
-            freeCompilerArgs.set(listOf("-Xexplicit-backing-fields"))
-            jvmTarget.set(JvmTarget.fromTarget(targetJavaVersion.toString()))
-        }
-    }
-
-    compileTestKotlin {
-        compilerOptions.jvmTarget.set(JvmTarget.fromTarget(targetJavaVersion.toString()))
     }
 
     jar {
         from("LICENSE") {
             rename { "${it}_${archiveBaseName.get()}" }
         }
-
-        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-        from(zipTree(relocateCichlid.get().archiveFile))
     }
 
     named<Jar>("sourcesJar") {
@@ -594,31 +591,21 @@ tasks {
         }
     }
 
-    register("updateTweakers") {
+    register("transformerToWidener") {
         group = "kilt"
 
         doLast {
-            ClassTweakerUpdater.updateTweakers(rootProject)
+            val remapper = AccessTransformerRemapper()
+            val transformerFile = File("$projectDir/forge/src/main/resources/META-INF/accesstransformer.cfg")
+            val widenerFile = File("$projectDir/src/main/resources/kilt.accesswidener")
+
+            remapper.convertTransformerToWidener(
+                transformerFile.readText(),
+                widenerFile,
+                project.property("minecraft_version") as String,
+                layout.buildDirectory.get().asFile
+            )
         }
-    }
-
-    register("updateLocalVars") {
-        group = "kilt"
-
-        doLast {
-            LocalVarMappingBuilder.setupNeo(rootProject)
-        }
-    }
-
-    register("runProdClient", ClientProductionRunTask::class) {
-        mods.from(configurations.getByName("prodRuntimeDep"))
-
-        jvmArgs.add("-Dkilt.forceRemap=true")
-        jvmArgs.add("-Dkilt.forceProductionRemap=true")
-        jvmArgs.add("-XX:+AllowEnhancedClassRedefinition")
-        jvmArgs.add("-Dmixin.debug.export=true")
-
-        runDir = file("run")
     }
 
     project.extensions.configure<ModPublishExtension>("publishMods") {
@@ -638,8 +625,8 @@ tasks {
             minecraftVersions.add(project.property("minecraft_version") as String)
 
             requires("fabric-api", "fabric-language-kotlin")
-            optional("modmenu")
-            embeds("porting_lib", "modmenu-badges-lib")
+            optional("modmenu", "sodium", "indium")
+            embeds("porting_lib")
             incompatible("async", "embeddium")
         }
 
@@ -651,38 +638,9 @@ tasks {
             minecraftVersions.add(project.property("minecraft_version") as String)
 
             requires("fabric-api", "fabric-language-kotlin")
-            optional("modmenu")
-            embeds("porting-lib", "modmenu-badges-lib")
+            optional("modmenu", "sodium", "indium")
+            embeds("porting-lib")
             incompatible("embeddium")
-        }
-    }
-
-    named("publishCurseforge") {
-        onlyIf {
-            try {
-                // this is how CurseForge has it set up? seriously?
-                val connection = URI.create("https://minecraft.curseforge.com/api/maven/kilt/Kilt/${version}/Kilt-${version}.jar").toURL().openConnection() as HttpURLConnection
-                connection.requestMethod = "GET"
-                connection.connect()
-
-                connection.responseCode != 200
-            } catch (_: Exception) {
-                false
-            }
-        }
-    }
-
-    named("publishModrinth") {
-        onlyIf {
-            try {
-                val connection = URI.create("https://api.modrinth.com/v2/project/kilt/version/${version}").toURL().openConnection() as HttpURLConnection
-                connection.requestMethod = "GET"
-                connection.connect()
-
-                connection.responseCode != 200
-            } catch (_: Exception) {
-                false
-            }
         }
     }
 }
